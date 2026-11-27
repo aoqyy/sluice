@@ -264,4 +264,3 @@ def _safe_method(method: str) -> str:
 
 def _prom_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
-
