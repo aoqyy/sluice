@@ -8,7 +8,8 @@ import time
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 from sluice import __version__
 from sluice.config import load_config
@@ -84,6 +85,127 @@ def _api_error(message: str, status_code: int, error_type: str, code: str):
     )
 
 
+async def _stream_chat_completion(candidates: list, payload: dict):
+    last_transient_response = None
+    last_response_was_transient = False
+
+    for provider, api_key in candidates:
+        last_response_was_transient = False
+        url = provider["base_url"].rstrip("/") + "/chat/completions"
+        client = httpx.AsyncClient(timeout=60)
+        stream_context = None
+        upstream = None
+        client_entered = False
+        stream_entered = False
+
+        async def cleanup():
+            nonlocal client_entered, stream_entered
+            if stream_entered:
+                stream_entered = False
+                try:
+                    await stream_context.__aexit__(None, None, None)
+                finally:
+                    if client_entered:
+                        client_entered = False
+                        await client.__aexit__(None, None, None)
+            elif client_entered:
+                client_entered = False
+                await client.__aexit__(None, None, None)
+
+        try:
+            await client.__aenter__()
+            client_entered = True
+            stream_context = client.stream(
+                "POST",
+                url,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json=payload,
+            )
+            upstream = await stream_context.__aenter__()
+            stream_entered = True
+
+            if upstream.status_code >= 200 and upstream.status_code < 300:
+                chunks = upstream.aiter_bytes()
+                try:
+                    first_chunk = await chunks.__anext__()
+                except StopAsyncIteration:
+                    first_chunk = None
+            else:
+                try:
+                    await upstream.aread()
+                    content = upstream.json()
+                except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+                    await cleanup()
+                    continue
+
+                await cleanup()
+                if upstream.status_code not in _RETRYABLE_STATUSES:
+                    return JSONResponse(
+                        status_code=upstream.status_code, content=content
+                    )
+
+                last_transient_response = (upstream.status_code, content)
+                last_response_was_transient = True
+                continue
+        except httpx.RequestError:
+            await cleanup()
+            continue
+
+        # Keep both contexts open until StreamingResponse finishes consuming the
+        # upstream body; returning a generator after closing them truncates it.
+        connection_headers = {
+            token.strip().lower()
+            for token in upstream.headers.get("connection", "").split(",")
+        }
+        hop_by_hop = {
+            "connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+        }
+        headers = {
+            name: value
+            for name, value in upstream.headers.items()
+            if (
+                name.lower() in {"content-type", "cache-control"}
+                or name.lower().startswith("x-")
+            )
+            and name.lower() not in hop_by_hop
+            and name.lower() not in connection_headers
+        }
+
+        async def body():
+            try:
+                if first_chunk is not None:
+                    yield first_chunk
+                async for chunk in chunks:
+                    yield chunk
+            finally:
+                await cleanup()
+
+        return StreamingResponse(
+            body(),
+            status_code=upstream.status_code,
+            headers=headers,
+            background=BackgroundTask(cleanup),
+        )
+
+    if last_response_was_transient:
+        status_code, content = last_transient_response
+        return JSONResponse(status_code=status_code, content=content)
+
+    return _api_error(
+        "The upstream provider could not be reached.",
+        502,
+        "server_error",
+        "upstream_error",
+    )
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     try:
@@ -101,14 +223,6 @@ async def chat_completions(request: Request):
             400,
             "invalid_request_error",
             "invalid_request",
-        )
-
-    if payload.get("stream") is True:
-        return _api_error(
-            "Streaming is not supported.",
-            400,
-            "invalid_request_error",
-            "streaming_not_supported",
         )
 
     model = payload.get("model")
@@ -143,6 +257,9 @@ async def chat_completions(request: Request):
             "server_error",
             "missing_api_key",
         )
+
+    if payload.get("stream") is True:
+        return await _stream_chat_completion(candidates, payload)
 
     last_transient_response = None
     last_response_was_transient = False

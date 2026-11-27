@@ -290,6 +290,51 @@ class ChatCompletionTests(unittest.TestCase):
         response.json.return_value = body
         return response
 
+    @staticmethod
+    def upstream_stream(status_code, chunks=(), body=None, headers=None, events=None):
+        events = events if events is not None else []
+
+        class Response:
+            def __init__(self):
+                self.status_code = status_code
+                self.headers = headers or {}
+
+            async def aread(self):
+                return b"".join(chunks)
+
+            def json(self):
+                return body
+
+            def aiter_bytes(self):
+                async def iterate():
+                    for chunk in chunks:
+                        events.append("first_chunk" if not events else "next_chunk")
+                        yield chunk
+                return iterate()
+
+        class Context:
+            async def __aenter__(self):
+                return Response()
+
+            async def __aexit__(self, *_):
+                events.append("closed")
+
+        return Context()
+
+    def post_stream_candidates(self, providers, outcomes, keys, payload=None):
+        config = {"providers": providers}
+        payload = payload or {"model": "shared-model", "messages": [], "stream": True}
+        with patch("sluice.main.load_config", return_value=config):
+            with patch.dict(os.environ, keys, clear=True):
+                with patch("sluice.main.httpx.AsyncClient") as async_client:
+                    client = async_client.return_value
+                    client.stream = Mock(side_effect=outcomes)
+                    with TestClient(app) as test_client:
+                        response = test_client.post(
+                            "/v1/chat/completions", json=payload
+                        )
+        return response, async_client, client
+
     def post(self, payload, *, api_key="FAKE_API_KEY", upstream_status=200,
              upstream_body=None, transport_error=None, upstream_json_error=None,
              base_url=None):
@@ -491,11 +536,95 @@ class ChatCompletionTests(unittest.TestCase):
         )
         self.assert_error(response, 502, "upstream_error")
 
-    def test_streaming_is_rejected(self):
-        response, async_client, _ = self.post(
-            {"model": "model-one", "stream": True}
+    def test_streaming_passes_through_sse_bytes_and_safe_headers(self):
+        events = []
+        context = self.upstream_stream(
+            200,
+            [b"data: one\n\n", b"data: [DONE]\n\n"],
+            headers={
+                "content-type": "text/event-stream",
+                "cache-control": "no-cache",
+                "x-request-id": "upstream-id",
+                "connection": "x-private",
+                "x-private": "do-not-copy",
+                "content-length": "123",
+            },
+            events=events,
         )
-        self.assert_error(response, 400, "streaming_not_supported")
+        response, _, client = self.post_stream_candidates(
+            [self.provider_candidate("alpha", "ALPHA_API_KEY")],
+            [context],
+            {"ALPHA_API_KEY": "alpha-key"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"data: one\n\ndata: [DONE]\n\n")
+        self.assertEqual(response.headers["content-type"], "text/event-stream")
+        self.assertEqual(response.headers["cache-control"], "no-cache")
+        self.assertEqual(response.headers["x-request-id"], "upstream-id")
+        self.assertNotIn("x-private", response.headers)
+        self.assertNotIn("content-length", response.headers)
+        client.stream.assert_called_once_with(
+            "POST",
+            "https://alpha.example.test/v1/chat/completions",
+            headers={"Authorization": "Bearer alpha-key"},
+            json={"model": "shared-model", "messages": [], "stream": True},
+        )
+        self.assertEqual(events.count("closed"), 1)
+
+    def test_stream_retries_429_before_first_chunk(self):
+        response, _, client = self.post_stream_candidates(
+            [
+                self.provider_candidate("alpha", "ALPHA_API_KEY"),
+                self.provider_candidate("beta", "BETA_API_KEY"),
+            ],
+            [
+                self.upstream_stream(
+                    429, body={"error": {"message": "limited"}}
+                ),
+                self.upstream_stream(200, [b"data: second\n\n"]),
+            ],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"data: second\n\n")
+        self.assertEqual(client.stream.call_count, 2)
+
+    def test_stream_permanent_401_does_not_fallback(self):
+        body = {"error": {"message": "unauthorized"}}
+        response, _, client = self.post_stream_candidates(
+            [
+                self.provider_candidate("alpha", "ALPHA_API_KEY"),
+                self.provider_candidate("beta", "BETA_API_KEY"),
+            ],
+            [self.upstream_stream(401, body=body)],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json(), body)
+        self.assertEqual(client.stream.call_count, 1)
+
+    def test_stream_reads_first_chunk_before_returning_response(self):
+        events = []
+        context = self.upstream_stream(200, [b"first"], events=events)
+        from fastapi.responses import StreamingResponse as FastAPIStreamingResponse
+
+        def checked_response(*args, **kwargs):
+            self.assertIn("first_chunk", events)
+            return FastAPIStreamingResponse(*args, **kwargs)
+
+        with patch("sluice.main.StreamingResponse", side_effect=checked_response):
+            response, _, _ = self.post_stream_candidates(
+                [self.provider_candidate("alpha", "ALPHA_API_KEY")],
+                [context],
+                {"ALPHA_API_KEY": "alpha-key"},
+            )
+        self.assertEqual(response.content, b"first")
+
+    def test_stream_missing_key_returns_503_without_client(self):
+        response, async_client, _ = self.post(
+            {"model": "model-one", "stream": True}, api_key=None
+        )
+        self.assert_error(response, 503, "missing_api_key")
         async_client.assert_not_called()
 
 
