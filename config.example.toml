@@ -1,0 +1,8 @@
+# Example values based on Groq's official Responses API and model documentation:
+# https://console.groq.com/docs/responses-api
+# https://console.groq.com/docs/models
+[[providers]]
+name = "groq"
+base_url = "https://api.groq.com/openai/v1"
+key_env = "GROQ_API_KEY"
+models = ["openai/gpt-oss-20b"]

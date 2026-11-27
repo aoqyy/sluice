@@ -2,18 +2,51 @@
 
 OpenAI-compatible LLM router: free tiers first, paid keys as backup, automatic fallback on rate limits.
 
-> Status: early development, not usable yet.
+> Status: early development. This stage loads provider configuration and lists
+> configured models; it does not route requests yet.
 
-## Run locally
+## Configure and run locally
+
+Python 3.11 or newer is required.
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -e .
-uvicorn sluice.main:app --reload
+py -3 -m venv .venv
+Copy-Item config.example.toml config.toml
+.\.venv\Scripts\python.exe -m pip install -e .
+$env:GROQ_API_KEY = "<your-api-key>"
+.\.venv\Scripts\python.exe -m uvicorn sluice.main:app --reload
 ```
 
-open [http://localhost:8000/health](http://localhost:8000/health)
+Edit the ignored `config.toml` after copying the example. Each `[[providers]]`
+entry requires:
+
+- `name`: provider name shown as `owned_by` in `/v1/models`.
+- `base_url`: provider API base URL; HTTPS is required except for localhost or
+  loopback HTTP endpoints. URLs must not include credentials, a query, or a
+  fragment.
+- `key_env`: the name of the environment variable that will hold the API key.
+- `models`: a non-empty list of model ID strings for that provider.
+
+Set each key in the process environment before starting the app, or optionally
+load environment variables from a `.env` file with Uvicorn's
+`--env-file .env` option:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn sluice.main:app --reload --env-file .env
+```
+
+Only the key environment variable's name is read from `config.toml`; key values
+are not read or required to list models. Missing, malformed, or invalid
+`config.toml` stops startup with an actionable error. The application does not
+silently fall back to the example configuration. `/v1/models` reports the
+configured IDs and does not check provider availability or API keys. No request
+routing is implemented yet.
+
+Open [http://localhost:8000/health](http://localhost:8000/health).
+
+The sample model and API base URL are drawn from Groq's official
+[Responses API documentation](https://console.groq.com/docs/responses-api) and
+[model documentation](https://console.groq.com/docs/models).
 
 ## License
 
