@@ -1,15 +1,24 @@
+<div align="center">
+
 # sluice
 
-OpenAI-compatible LLM router: free tiers first, paid keys as backup, automatic fallback on rate limits.
+**OpenAI-compatible routing across LLM providers, with automatic fallback.**
 
-> Version 0.1.0 is tagged and pushed. GitHub Release publication is pending credentialed release tooling.
-> The router loads provider configuration, lists configured models, and forwards
-> chat completion and Responses API requests with automatic fallback between
-> providers that declare the requested model.
+`Python ≥3.11` &nbsp;·&nbsp; `FastAPI` &nbsp;·&nbsp; `httpx` &nbsp;·&nbsp; [`MIT`](LICENSE) &nbsp;·&nbsp; `v0.1.0`
 
-## Configure and run locally
+[Terminal/API](#terminalapi) &nbsp;·&nbsp; [Docker](#docker) &nbsp;·&nbsp; [Configuration](#configuration) &nbsp;·&nbsp; [Structure](#structure) &nbsp;·&nbsp; [Roadmap](#roadmap) &nbsp;·&nbsp; [Credits](#credits) &nbsp;·&nbsp; [License](#license)
 
-Python 3.11 or newer is required.
+[GitHub repository](https://github.com/aoqyy/sluice)
+
+</div>
+
+## Terminal/API
+
+Sluice exposes OpenAI-compatible **Chat Completions** and **Responses** endpoints.
+It forwards streaming responses as received and falls back between configured
+providers on transient upstream failures, before the first streamed byte.
+
+<div align="center">
 
 ```powershell
 py -3 -m venv .venv
@@ -19,131 +28,94 @@ $env:GROQ_API_KEY = "<your-api-key>"
 .\.venv\Scripts\python.exe -m uvicorn sluice.main:app --reload
 ```
 
-Edit the ignored `config.toml` after copying the example. Each `[[providers]]`
-entry requires:
-
-- `name`: provider name shown as `owned_by` in `/v1/models`.
-- `base_url`: provider API base URL; HTTPS is required except for localhost or
-  loopback HTTP endpoints. URLs must not include credentials, a query, or a
-  fragment.
-- `key_env`: either one environment variable name holding an API key, or a list
-  of names to try in order. For a single key:
-
-  ```toml
-  key_env = "GROQ_API_KEY"
-  ```
-
-  To configure multiple keys for the same provider:
-
-  ```toml
-  key_env = ["GROQ_PRIMARY_API_KEY", "GROQ_BACKUP_API_KEY"]
-  ```
-
-  Sluice tries configured, non-blank keys in order when routing that provider.
-- `models`: a non-empty list of model ID strings for that provider.
-
-Set each key in the process environment before starting the app, or optionally
-load environment variables from a `.env` file with Uvicorn's
-`--env-file .env` option:
-
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn sluice.main:app --reload --env-file .env
-```
-
-Only the key environment variable's name is read from `config.toml`; key values
-are not read or required to list models. Missing, malformed, or invalid
-`config.toml` stops startup with an actionable error. The application does not
-silently fall back to the example configuration. `/v1/models` reports the
-configured IDs and does not check provider availability or API keys.
-
-`POST /v1/chat/completions` and `POST /v1/responses` accept OpenAI-style JSON
-requests with a configured `model` ID. For example, a Responses API request:
-
-```powershell
-curl.exe http://localhost:8000/v1/responses `
+curl.exe http://localhost:8000/v1/chat/completions `
   -H "Content-Type: application/json" `
-  -d '{"model":"openai/gpt-oss-20b","input":"Hello"}'
+  -d '{"model":"openai/gpt-oss-20b","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-If multiple providers declare the model, Sluice tries them in configuration
-order, skipping providers with missing or blank API keys. It falls back after
-rate limiting (408 or 429), selected upstream server errors (500, 502, 503, or
-504), connection/request errors, or invalid upstream JSON. Other upstream
-statuses, including permanent client errors, are returned immediately with the
-provider's JSON body. Both endpoints support `"stream": true` and pass upstream
-event-stream bytes through; for example, add `"stream":true` to the Responses
-request body. For streaming requests, fallback occurs only before the first
-upstream response byte; once a byte has been received, the stream is returned
-without retrying another provider. If the last HTTP response has parseable JSON
-and a transient status, that status and body are returned; otherwise exhausted
-fallback attempts return 502. Unknown models return 404, and if no matching
-provider has a configured key, the request returns 503.
+</div>
 
-## Run with Docker
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/v1/chat/completions` | Chat Completions requests |
+| `POST` | `/v1/responses` | Responses API requests |
+| `GET` | `/v1/models` | Configured model IDs |
+| `GET` | `/health` | Liveness |
+| `GET` | `/health/ready` | Readiness (configured provider and non-blank key required) |
+| `GET` | `/metrics` | Prometheus-format process metrics |
 
-Build the image and run it bound to localhost:
+Set `"stream": true` to pass through an upstream event stream. Once the first
+stream byte is received, Sluice does not retry another provider.
+
+## Docker
+
+Build and run the image bound to localhost:
+
+<div align="center">
 
 ```powershell
 docker build -t sluice:0.1.0 .
-docker run --name sluice --rm -p 127.0.0.1:8000:8000 `
-  -e GROQ_API_KEY `
-  -e SLUICE_MAX_CONCURRENT_REQUESTS=64 `
-  -e SLUICE_REQUESTS_PER_SECOND=0 `
-  sluice:0.1.0
-```
-
-By default, the container uses the built-in provider configuration. To use a
-custom `config.toml`, mount it read-only at `/app/config.toml` and pass the
-environment variables named by its `key_env` setting(s). With Docker Compose,
-the included file passes through `GROQ_API_KEY` and `GOOGLE_API_KEY` and sets
-the admission-control defaults:
-
-```powershell
 $env:GROQ_API_KEY = "<your-api-key>"
 docker compose up --build -d
 docker compose logs -f sluice
-docker compose down
 ```
 
-Check `http://localhost:8000/health` for liveness and
-`http://localhost:8000/health/ready` for readiness (a configured provider and
-at least one non-blank provider key are required). Prometheus-format metrics
-are available at `http://localhost:8000/metrics`.
+</div>
 
-`SLUICE_MAX_CONCURRENT_REQUESTS` limits active requests (default `64`).
-`SLUICE_REQUESTS_PER_SECOND` sets the admission rate (default `0`, disabled).
-Set them in the process environment or container environment to adjust
-admission control.
+Docker Compose configuration is in [`docker-compose.yml`](docker-compose.yml);
+the image definition is in [`Dockerfile`](Dockerfile). Compose passes through
+`GROQ_API_KEY`, `GOOGLE_API_KEY`, and the admission-control settings.
 
-## Optional live integration checks
+## Configuration
 
-Start Sluice, then set the live-check environment variables for the live
-endpoint, a provider API key, and a model ID configured by that instance.
-The checks are skipped unless `SLUICE_LIVE_INTEGRATION=1`; Responses API is
-checked only when `SLUICE_LIVE_RESPONSES=1`. These checks use only the Python
-standard library; no additional test dependencies are needed.
+Start from [`config.example.toml`](config.example.toml) and copy it to
+`config.toml`. If `config.toml` is absent, Sluice loads its built-in provider
+defaults. Provider API keys are read from the process environment, never from
+the configuration file.
 
-The running Sluice instance must also have the provider key configured through
-its own `key_env` setting; `SLUICE_LIVE_API_KEY` is used by the test client and
-does not replace the server's upstream provider key.
+| Field | Description |
+|---|---|
+| `name` | Provider name reported in the model list |
+| `base_url` | Provider's OpenAI-compatible API base URL |
+| `key_env` | One environment variable name, or a list of names to try in order |
+| `models` | Non-empty list of model IDs routed to this provider |
 
-```powershell
-$env:SLUICE_LIVE_INTEGRATION = "1"
-$env:SLUICE_LIVE_BASE_URL = "http://localhost:8000"
-$env:SLUICE_LIVE_API_KEY = "<your-api-key>"
-$env:SLUICE_LIVE_MODEL = "openai/gpt-oss-20b"
-py -3 -m unittest discover -s tests -v
-# Or run only the integration tests:
-py -3 -m unittest tests.test_integration -v
+Configure `SLUICE_MAX_CONCURRENT_REQUESTS` to bound active requests (default
+`64`) and `SLUICE_REQUESTS_PER_SECOND` for an optional process-local rate limit
+(default `0`, disabled). The live integration checks use Python's standard
+`unittest`; enable them with `SLUICE_LIVE_INTEGRATION=1` and provide the
+documented `SLUICE_LIVE_*` settings. They make real requests and may incur
+provider charges.
+
+## Structure
+
+```text
+sluice/
+├── config.py          # configuration loading and validation
+├── defaults.py        # built-in provider metadata
+├── main.py            # FastAPI app and API routes
+├── observability.py   # health-related metrics, request IDs, admission control
+└── routing.py         # provider selection, fallback, and streaming
+tests/
+├── test_config.py
+├── test_integration.py
+├── test_observability.py
+└── test_routing.py
 ```
 
-The integration checks make real API requests and may incur provider usage
-charges. They do not print or log the API key.
+## Roadmap
 
-The sample model and API base URL are drawn from Groq's official
-[Responses API documentation](https://console.groq.com/docs/responses-api) and
-[model documentation](https://console.groq.com/docs/models).
+| Release status | Details |
+|---|---|
+| `0.1.0` | Tag pushed |
+| GitHub Release | Pending release credential availability |
+
+## Credits
+
+Created by [aoqyy](https://github.com/aoqyy/sluice). Provider defaults and the
+example configuration are based on provider OpenAI-compatible API metadata.
 
 ## License
 
-[MIT](LICENSE)
+[MIT License](LICENSE)
