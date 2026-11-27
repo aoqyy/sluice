@@ -2,7 +2,7 @@
 
 OpenAI-compatible LLM router: free tiers first, paid keys as backup, automatic fallback on rate limits.
 
-> Release prep: version 0.1.0. This branch has not been pushed or released.
+> Version 0.1.0 has been pushed but not formally released.
 > The router loads provider configuration, lists configured models, and forwards
 > chat completion and Responses API requests with automatic fallback between
 > providers that declare the requested model.
@@ -117,22 +117,24 @@ admission control.
 
 ## Optional live integration checks
 
-Install pytest in the development environment if needed, start Sluice, and set
-the live endpoint, a provider API key, and a model ID configured by that
-instance. The checks are skipped unless `SLUICE_LIVE_INTEGRATION=1`; Responses
-API is checked only when `SLUICE_LIVE_RESPONSES=1`.
+Start Sluice, then set the live-check environment variables for the live
+endpoint, a provider API key, and a model ID configured by that instance.
+The checks are skipped unless `SLUICE_LIVE_INTEGRATION=1`; Responses API is
+checked only when `SLUICE_LIVE_RESPONSES=1`. These checks use only the Python
+standard library; no additional test dependencies are needed.
 
 The running Sluice instance must also have the provider key configured through
 its own `key_env` setting; `SLUICE_LIVE_API_KEY` is used by the test client and
 does not replace the server's upstream provider key.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install pytest
 $env:SLUICE_LIVE_INTEGRATION = "1"
 $env:SLUICE_LIVE_BASE_URL = "http://localhost:8000"
 $env:SLUICE_LIVE_API_KEY = "<your-api-key>"
 $env:SLUICE_LIVE_MODEL = "openai/gpt-oss-20b"
-.\.venv\Scripts\python.exe -m pytest -q tests/test_integration.py
+py -3 -m unittest discover -s tests -v
+# Or run only the integration tests:
+py -3 -m unittest tests.test_integration -v
 ```
 
 The integration checks make real API requests and may incur provider usage
