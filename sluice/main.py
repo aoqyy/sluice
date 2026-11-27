@@ -85,13 +85,15 @@ def _api_error(message: str, status_code: int, error_type: str, code: str):
     )
 
 
-async def _stream_chat_completion(candidates: list, payload: dict):
+async def _stream_chat_completion(
+    candidates: list, payload: dict, endpoint: str = "chat/completions"
+):
     last_transient_response = None
     last_response_was_transient = False
 
     for provider, api_key in candidates:
         last_response_was_transient = False
-        url = provider["base_url"].rstrip("/") + "/chat/completions"
+        url = provider["base_url"].rstrip("/") + f"/{endpoint}"
         client = httpx.AsyncClient(timeout=60)
         stream_context = None
         upstream = None
@@ -127,7 +129,11 @@ async def _stream_chat_completion(candidates: list, payload: dict):
             if upstream.status_code >= 200 and upstream.status_code < 300:
                 chunks = upstream.aiter_bytes()
                 try:
-                    first_chunk = await chunks.__anext__()
+                    first_chunk = None
+                    while first_chunk is None:
+                        chunk = await chunks.__anext__()
+                        if chunk:
+                            first_chunk = chunk
                 except StopAsyncIteration:
                     first_chunk = None
             else:
@@ -266,6 +272,99 @@ async def chat_completions(request: Request):
     for provider, api_key in candidates:
         last_response_was_transient = False
         url = provider["base_url"].rstrip("/") + "/chat/completions"
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                response = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json=payload,
+                )
+        except httpx.RequestError:
+            continue
+
+        try:
+            content = response.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            continue
+
+        if response.status_code not in _RETRYABLE_STATUSES:
+            return JSONResponse(status_code=response.status_code, content=content)
+
+        last_transient_response = (response.status_code, content)
+        last_response_was_transient = True
+
+    if last_response_was_transient:
+        status_code, content = last_transient_response
+        return JSONResponse(status_code=status_code, content=content)
+
+    return _api_error(
+        "The upstream provider could not be reached.",
+        502,
+        "server_error",
+        "upstream_error",
+    )
+
+
+@app.post("/v1/responses")
+async def responses(request: Request):
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        return _api_error(
+            "Request body must be a JSON object.",
+            400,
+            "invalid_request_error",
+            "invalid_request",
+        )
+    if not isinstance(payload, dict):
+        return _api_error(
+            "Request body must be a JSON object.",
+            400,
+            "invalid_request_error",
+            "invalid_request",
+        )
+
+    model = payload.get("model")
+    if not isinstance(model, str) or not model.strip():
+        return _api_error(
+            "A model must be specified.",
+            400,
+            "invalid_request_error",
+            "model_required",
+        )
+
+    providers = [
+        item for item in app.state.config["providers"] if model in item["models"]
+    ]
+    if not providers:
+        return _api_error(
+            f"The model '{model}' does not exist.",
+            404,
+            "invalid_request_error",
+            "model_not_found",
+        )
+
+    candidates = [
+        (provider, os.environ.get(provider["key_env"], "").strip())
+        for provider in providers
+    ]
+    candidates = [(provider, key) for provider, key in candidates if key]
+    if not candidates:
+        return _api_error(
+            "The API key for this model is not configured.",
+            503,
+            "server_error",
+            "missing_api_key",
+        )
+
+    if payload.get("stream") is True:
+        return await _stream_chat_completion(candidates, payload, "responses")
+
+    last_transient_response = None
+    last_response_was_transient = False
+    for provider, api_key in candidates:
+        last_response_was_transient = False
+        url = provider["base_url"].rstrip("/") + "/responses"
         try:
             async with httpx.AsyncClient(timeout=60) as client:
                 response = await client.post(

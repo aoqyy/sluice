@@ -260,7 +260,7 @@ class ConfigTests(unittest.TestCase):
 
 
 class ChatCompletionTests(unittest.TestCase):
-    def post_candidates(self, providers, outcomes, keys):
+    def post_candidates(self, providers, outcomes, keys, endpoint="/v1/chat/completions"):
         config = {"providers": providers}
         with patch("sluice.main.load_config", return_value=config):
             with patch.dict(os.environ, keys, clear=True):
@@ -269,7 +269,7 @@ class ChatCompletionTests(unittest.TestCase):
                     client.post = AsyncMock(side_effect=outcomes)
                     with TestClient(app) as test_client:
                         response = test_client.post(
-                            "/v1/chat/completions",
+                            endpoint,
                             json={"model": "shared-model", "messages": []},
                         )
         return response, client
@@ -321,7 +321,9 @@ class ChatCompletionTests(unittest.TestCase):
 
         return Context()
 
-    def post_stream_candidates(self, providers, outcomes, keys, payload=None):
+    def post_stream_candidates(
+        self, providers, outcomes, keys, payload=None, endpoint="/v1/chat/completions"
+    ):
         config = {"providers": providers}
         payload = payload or {"model": "shared-model", "messages": [], "stream": True}
         with patch("sluice.main.load_config", return_value=config):
@@ -331,13 +333,13 @@ class ChatCompletionTests(unittest.TestCase):
                     client.stream = Mock(side_effect=outcomes)
                     with TestClient(app) as test_client:
                         response = test_client.post(
-                            "/v1/chat/completions", json=payload
+                            endpoint, json=payload
                         )
         return response, async_client, client
 
     def post(self, payload, *, api_key="FAKE_API_KEY", upstream_status=200,
              upstream_body=None, transport_error=None, upstream_json_error=None,
-             base_url=None):
+             base_url=None, endpoint="/v1/chat/completions"):
         provider_config = {
             "name": "alpha",
             "base_url": base_url or "https://api.example.test/v1///",
@@ -368,7 +370,7 @@ class ChatCompletionTests(unittest.TestCase):
                             upstream_response.json.side_effect = upstream_json_error
                         client.post.return_value = upstream_response
                     with TestClient(app) as test_client:
-                        response = test_client.post("/v1/chat/completions", json=payload)
+                        response = test_client.post(endpoint, json=payload)
         return response, async_client, client
 
     def assert_error(self, response, status_code, code):
@@ -442,7 +444,10 @@ class ChatCompletionTests(unittest.TestCase):
         self.assertEqual(response.json(), {"id": "second-provider"})
         self.assertEqual(client.post.await_count, 2)
         self.assertEqual(
-            [call.kwargs["headers"]["Authorization"] for call in client.post.await_args_list],
+            [
+                call.kwargs["headers"]["Authorization"]
+                for call in client.post.await_args_list
+            ],
             ["Bearer alpha-key", "Bearer beta-key"],
         )
 
@@ -626,6 +631,139 @@ class ChatCompletionTests(unittest.TestCase):
         )
         self.assert_error(response, 503, "missing_api_key")
         async_client.assert_not_called()
+
+    def test_responses_forwards_request_to_responses_url_with_auth(self):
+        payload = {"model": "model-one", "input": "Hello"}
+        response, async_client, client = self.post(
+            payload,
+            upstream_body={"id": "response-test"},
+            endpoint="/v1/responses",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"id": "response-test"})
+        async_client.assert_called_once_with(timeout=60)
+        client.post.assert_awaited_once_with(
+            "https://api.example.test/v1/responses",
+            headers={"Authorization": "Bearer FAKE_API_KEY"},
+            json=payload,
+        )
+
+    def test_responses_stream_passes_through_bytes_status_and_safe_headers(self):
+        events = []
+        context = self.upstream_stream(
+            206,
+            [b"data: response\n\n", b"data: [DONE]\n\n"],
+            headers={
+                "content-type": "text/event-stream",
+                "cache-control": "no-cache",
+                "x-request-id": "upstream-id",
+                "connection": "x-private",
+                "x-private": "do-not-copy",
+                "content-length": "123",
+            },
+            events=events,
+        )
+        payload = {"model": "shared-model", "input": "Hello", "stream": True}
+        response, _, client = self.post_stream_candidates(
+            [self.provider_candidate("alpha", "ALPHA_API_KEY")],
+            [context],
+            {"ALPHA_API_KEY": "alpha-key"},
+            payload=payload,
+            endpoint="/v1/responses",
+        )
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response.content, b"data: response\n\ndata: [DONE]\n\n")
+        self.assertEqual(response.headers["content-type"], "text/event-stream")
+        self.assertEqual(response.headers["cache-control"], "no-cache")
+        self.assertEqual(response.headers["x-request-id"], "upstream-id")
+        self.assertNotIn("x-private", response.headers)
+        self.assertNotIn("content-length", response.headers)
+        client.stream.assert_called_once_with(
+            "POST",
+            "https://alpha.example.test/v1/responses",
+            headers={"Authorization": "Bearer alpha-key"},
+            json=payload,
+        )
+        self.assertEqual(events.count("closed"), 1)
+
+    def test_responses_stream_retries_429_before_first_byte(self):
+        response, _, client = self.post_stream_candidates(
+            [
+                self.provider_candidate("alpha", "ALPHA_API_KEY"),
+                self.provider_candidate("beta", "BETA_API_KEY"),
+            ],
+            [
+                self.upstream_stream(
+                    429, body={"error": {"message": "limited"}}
+                ),
+                self.upstream_stream(200, [b"data: second\n\n"]),
+            ],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+            endpoint="/v1/responses",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"data: second\n\n")
+        self.assertEqual(client.stream.call_count, 2)
+
+    def test_responses_retries_429_with_second_provider(self):
+        providers = [
+            self.provider_candidate("alpha", "ALPHA_API_KEY"),
+            self.provider_candidate("beta", "BETA_API_KEY"),
+        ]
+        response, client = self.post_candidates(
+            providers,
+            [
+                self.upstream_response(429, {"error": {"message": "limited"}}),
+                self.upstream_response(200, {"id": "second-provider"}),
+            ],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+            endpoint="/v1/responses",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"id": "second-provider"})
+        self.assertEqual(client.post.await_count, 2)
+        self.assertEqual(
+            [call.kwargs["headers"]["Authorization"] for call in client.post.await_args_list],
+            ["Bearer alpha-key", "Bearer beta-key"],
+        )
+
+    def test_responses_permanent_401_does_not_fallback(self):
+        providers = [
+            self.provider_candidate("alpha", "ALPHA_API_KEY"),
+            self.provider_candidate("beta", "BETA_API_KEY"),
+        ]
+        body = {"error": {"message": "unauthorized"}}
+        response, client = self.post_candidates(
+            providers,
+            [self.upstream_response(401, body)],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+            endpoint="/v1/responses",
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json(), body)
+        client.post.assert_awaited_once()
+
+    def test_responses_unknown_model_returns_openai_error(self):
+        response, async_client, _ = self.post(
+            {"model": "unknown"}, endpoint="/v1/responses"
+        )
+        self.assert_error(response, 404, "model_not_found")
+        async_client.assert_not_called()
+
+    def test_responses_missing_key_returns_openai_error(self):
+        response, async_client, _ = self.post(
+            {"model": "model-one"}, api_key=None, endpoint="/v1/responses"
+        )
+        self.assert_error(response, 503, "missing_api_key")
+        async_client.assert_not_called()
+
+    def test_responses_invalid_upstream_json_returns_502(self):
+        response, _, _ = self.post(
+            {"model": "model-one"},
+            upstream_json_error=json.JSONDecodeError("bad", "not json", 0),
+            endpoint="/v1/responses",
+        )
+        self.assert_error(response, 502, "upstream_error")
 
 
 class ZeroConfigTests(unittest.TestCase):
