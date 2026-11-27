@@ -1,0 +1,16 @@
+# secrets: never commit
+.env
+config.toml
+
+# python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+.pytest_cache/
+
+# editor / os
+.vscode/
+Thumbs.db
+desktop.ini
