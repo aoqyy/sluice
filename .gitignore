@@ -14,3 +14,6 @@ dist/
 .vscode/
 Thumbs.db
 desktop.ini
+
+# local project memory
+/AGENTS.md
