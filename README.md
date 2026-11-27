@@ -2,7 +2,7 @@
 
 OpenAI-compatible LLM router: free tiers first, paid keys as backup, automatic fallback on rate limits.
 
-> Version 0.1.0 has been pushed but not formally released.
+> Version 0.1.0 is tagged and pushed. GitHub Release publication is pending credentialed release tooling.
 > The router loads provider configuration, lists configured models, and forwards
 > chat completion and Responses API requests with automatic fallback between
 > providers that declare the requested model.
