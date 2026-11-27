@@ -3,7 +3,8 @@
 OpenAI-compatible LLM router: free tiers first, paid keys as backup, automatic fallback on rate limits.
 
 > Status: early development. The router loads provider configuration, lists
-> configured models, and forwards non-streaming chat completion requests.
+> configured models, and forwards non-streaming chat completion requests with
+> automatic fallback between providers that declare the requested model.
 
 ## Configure and run locally
 
@@ -42,11 +43,16 @@ silently fall back to the example configuration. `/v1/models` reports the
 configured IDs and does not check provider availability or API keys.
 
 `POST /v1/chat/completions` accepts an OpenAI-style JSON request with a
-configured `model` ID. Sluice forwards it to that provider's
-`/chat/completions` endpoint using the key from the configured environment
-variable, then passes through the provider's HTTP status and JSON response.
-Unknown models and missing keys return OpenAI-style errors. Streaming requests
-(`"stream": true`) are not supported; upstream connection failures return 502.
+configured `model` ID. If multiple providers declare that model, Sluice tries
+them in configuration order, skipping providers with missing or blank API keys.
+It falls back after rate limiting (408 or 429), selected upstream server errors
+(500, 502, 503, or 504), connection/request errors, or invalid upstream JSON.
+Other upstream statuses, including permanent client errors, are returned
+immediately with the provider's JSON body. If the last HTTP response has
+parseable JSON and a transient status, that status and body are returned;
+otherwise exhausted fallback attempts return 502. Unknown models return 404,
+and if no matching provider has a configured key, the request returns 503.
+Streaming requests (`"stream": true`) are not supported.
 
 Open [http://localhost:8000/health](http://localhost:8000/health).
 

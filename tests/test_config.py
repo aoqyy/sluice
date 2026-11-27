@@ -260,6 +260,36 @@ class ConfigTests(unittest.TestCase):
 
 
 class ChatCompletionTests(unittest.TestCase):
+    def post_candidates(self, providers, outcomes, keys):
+        config = {"providers": providers}
+        with patch("sluice.main.load_config", return_value=config):
+            with patch.dict(os.environ, keys, clear=True):
+                with patch("sluice.main.httpx.AsyncClient") as async_client:
+                    client = async_client.return_value.__aenter__.return_value
+                    client.post = AsyncMock(side_effect=outcomes)
+                    with TestClient(app) as test_client:
+                        response = test_client.post(
+                            "/v1/chat/completions",
+                            json={"model": "shared-model", "messages": []},
+                        )
+        return response, client
+
+    @staticmethod
+    def provider_candidate(name, key_env):
+        return {
+            "name": name,
+            "base_url": f"https://{name}.example.test/v1",
+            "key_env": key_env,
+            "models": ["shared-model"],
+        }
+
+    @staticmethod
+    def upstream_response(status_code, body):
+        response = Mock()
+        response.status_code = status_code
+        response.json.return_value = body
+        return response
+
     def post(self, payload, *, api_key="FAKE_API_KEY", upstream_status=200,
              upstream_body=None, transport_error=None, upstream_json_error=None,
              base_url=None):
@@ -349,6 +379,110 @@ class ChatCompletionTests(unittest.TestCase):
         )
         self.assert_error(response, 502, "upstream_error")
         client.post.assert_awaited_once()
+
+    def test_rate_limit_falls_back_to_next_configured_provider(self):
+        providers = [
+            self.provider_candidate("alpha", "ALPHA_API_KEY"),
+            self.provider_candidate("beta", "BETA_API_KEY"),
+        ]
+        response, client = self.post_candidates(
+            providers,
+            [
+                self.upstream_response(429, {"error": {"message": "limited"}}),
+                self.upstream_response(200, {"id": "second-provider"}),
+            ],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"id": "second-provider"})
+        self.assertEqual(client.post.await_count, 2)
+        self.assertEqual(
+            [call.kwargs["headers"]["Authorization"] for call in client.post.await_args_list],
+            ["Bearer alpha-key", "Bearer beta-key"],
+        )
+
+    def test_candidate_without_key_is_skipped(self):
+        providers = [
+            self.provider_candidate("alpha", "ALPHA_API_KEY"),
+            self.provider_candidate("beta", "BETA_API_KEY"),
+        ]
+        response, client = self.post_candidates(
+            providers,
+            [self.upstream_response(200, {"id": "beta"})],
+            {"BETA_API_KEY": "beta-key"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"id": "beta"})
+        client.post.assert_awaited_once_with(
+            "https://beta.example.test/v1/chat/completions",
+            headers={"Authorization": "Bearer beta-key"},
+            json={"model": "shared-model", "messages": []},
+        )
+
+    def test_permanent_401_is_returned_without_fallback(self):
+        providers = [
+            self.provider_candidate("alpha", "ALPHA_API_KEY"),
+            self.provider_candidate("beta", "BETA_API_KEY"),
+        ]
+        body = {"error": {"message": "unauthorized"}}
+        response, client = self.post_candidates(
+            providers,
+            [self.upstream_response(401, body)],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json(), body)
+        client.post.assert_awaited_once()
+
+    def test_last_transient_response_is_passed_through(self):
+        providers = [
+            self.provider_candidate("alpha", "ALPHA_API_KEY"),
+            self.provider_candidate("beta", "BETA_API_KEY"),
+        ]
+        body = {"error": {"message": "temporarily unavailable"}}
+        response, client = self.post_candidates(
+            providers,
+            [
+                self.upstream_response(429, {"error": {"message": "limited"}}),
+                self.upstream_response(503, body),
+            ],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), body)
+        self.assertEqual(client.post.await_count, 2)
+
+    def test_all_transport_failures_return_upstream_error(self):
+        providers = [
+            self.provider_candidate("alpha", "ALPHA_API_KEY"),
+            self.provider_candidate("beta", "BETA_API_KEY"),
+        ]
+        response, client = self.post_candidates(
+            providers,
+            [
+                httpx.ConnectError("first connection failed"),
+                httpx.ConnectError("second connection failed"),
+            ],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+        )
+        self.assert_error(response, 502, "upstream_error")
+        self.assertEqual(client.post.await_count, 2)
+
+    def test_transient_response_then_transport_failure_returns_upstream_error(self):
+        providers = [
+            self.provider_candidate("alpha", "ALPHA_API_KEY"),
+            self.provider_candidate("beta", "BETA_API_KEY"),
+        ]
+        response, client = self.post_candidates(
+            providers,
+            [
+                self.upstream_response(429, {"error": {"message": "limited"}}),
+                httpx.ConnectError("second connection failed"),
+            ],
+            {"ALPHA_API_KEY": "alpha-key", "BETA_API_KEY": "beta-key"},
+        )
+        self.assert_error(response, 502, "upstream_error")
+        self.assertEqual(client.post.await_count, 2)
 
     def test_invalid_upstream_json_returns_openai_error(self):
         response, _, _ = self.post(

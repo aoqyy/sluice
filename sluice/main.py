@@ -14,6 +14,7 @@ from sluice import __version__
 from sluice.config import load_config
 
 _LOGGER = logging.getLogger(__name__)
+_RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
 
 
 @asynccontextmanager
@@ -119,15 +120,10 @@ async def chat_completions(request: Request):
             "model_required",
         )
 
-    provider = next(
-        (
-            item
-            for item in app.state.config["providers"]
-            if model in item["models"]
-        ),
-        None,
-    )
-    if provider is None:
+    providers = [
+        item for item in app.state.config["providers"] if model in item["models"]
+    ]
+    if not providers:
         return _api_error(
             f"The model '{model}' does not exist.",
             404,
@@ -135,8 +131,12 @@ async def chat_completions(request: Request):
             "model_not_found",
         )
 
-    api_key = os.environ.get(provider["key_env"], "").strip()
-    if not api_key:
+    candidates = [
+        (provider, os.environ.get(provider["key_env"], "").strip())
+        for provider in providers
+    ]
+    candidates = [(provider, key) for provider, key in candidates if key]
+    if not candidates:
         return _api_error(
             "The API key for this model is not configured.",
             503,
@@ -144,30 +144,39 @@ async def chat_completions(request: Request):
             "missing_api_key",
         )
 
-    url = provider["base_url"].rstrip("/") + "/chat/completions"
-    try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {api_key}"},
-                json=payload,
-            )
-    except httpx.RequestError:
-        return _api_error(
-            "The upstream provider could not be reached.",
-            502,
-            "server_error",
-            "upstream_error",
-        )
+    last_transient_response = None
+    last_response_was_transient = False
+    for provider, api_key in candidates:
+        last_response_was_transient = False
+        url = provider["base_url"].rstrip("/") + "/chat/completions"
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                response = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json=payload,
+                )
+        except httpx.RequestError:
+            continue
 
-    try:
-        content = response.json()
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-        return _api_error(
-            "The upstream provider could not be reached.",
-            502,
-            "server_error",
-            "upstream_error",
-        )
+        try:
+            content = response.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            continue
 
-    return JSONResponse(status_code=response.status_code, content=content)
+        if response.status_code not in _RETRYABLE_STATUSES:
+            return JSONResponse(status_code=response.status_code, content=content)
+
+        last_transient_response = (response.status_code, content)
+        last_response_was_transient = True
+
+    if last_response_was_transient:
+        status_code, content = last_transient_response
+        return JSONResponse(status_code=status_code, content=content)
+
+    return _api_error(
+        "The upstream provider could not be reached.",
+        502,
+        "server_error",
+        "upstream_error",
+    )
