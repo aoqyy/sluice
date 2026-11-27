@@ -1,12 +1,14 @@
 """Stage 1 configuration and metadata contract tests (stdlib unittest)."""
 
+import json
 import os
 from pathlib import Path
 import tempfile
 import traceback
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from sluice import __version__
@@ -255,6 +257,112 @@ class ConfigTests(unittest.TestCase):
                 for item in model_ids
             ],
         })
+
+
+class ChatCompletionTests(unittest.TestCase):
+    def post(self, payload, *, api_key="FAKE_API_KEY", upstream_status=200,
+             upstream_body=None, transport_error=None, upstream_json_error=None,
+             base_url=None):
+        provider_config = {
+            "name": "alpha",
+            "base_url": base_url or "https://api.example.test/v1///",
+            "key_env": "ALPHA_API_KEY",
+            "models": ["model-one"],
+        }
+        config = {"providers": [provider_config]}
+        with patch("sluice.main.load_config", return_value=config):
+            with patch.dict(
+                os.environ,
+                {} if api_key is None else {"ALPHA_API_KEY": api_key},
+                clear=True,
+            ):
+                with patch("sluice.main.httpx.AsyncClient") as async_client:
+                    client = async_client.return_value.__aenter__.return_value
+                    client.post = AsyncMock()
+                    if transport_error is not None:
+                        client.post.side_effect = transport_error
+                    else:
+                        upstream_response = Mock()
+                        upstream_response.status_code = upstream_status
+                        upstream_response.json.return_value = (
+                            {"id": "chatcmpl-test"}
+                            if upstream_body is None
+                            else upstream_body
+                        )
+                        if upstream_json_error is not None:
+                            upstream_response.json.side_effect = upstream_json_error
+                        client.post.return_value = upstream_response
+                    with TestClient(app) as test_client:
+                        response = test_client.post("/v1/chat/completions", json=payload)
+        return response, async_client, client
+
+    def assert_error(self, response, status_code, code):
+        self.assertEqual(response.status_code, status_code)
+        self.assertEqual(response.json()["error"]["code"], code)
+        self.assertIsNone(response.json()["error"]["param"])
+
+    def test_forwards_request_to_configured_provider(self):
+        payload = {
+            "model": "model-one",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "temperature": 0.25,
+        }
+        response, async_client, client = self.post(
+            payload, upstream_body={"id": "upstream-result"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"id": "upstream-result"})
+        async_client.assert_called_once_with(timeout=60)
+        client.post.assert_awaited_once_with(
+            "https://api.example.test/v1/chat/completions",
+            headers={"Authorization": "Bearer FAKE_API_KEY"},
+            json=payload,
+        )
+
+    def test_unknown_model_returns_openai_error(self):
+        response, async_client, _ = self.post({"model": "unknown"})
+        self.assert_error(response, 404, "model_not_found")
+        async_client.assert_not_called()
+
+    def test_missing_or_blank_key_returns_openai_error(self):
+        for key in (None, " \t "):
+            with self.subTest(key=key):
+                response, async_client, _ = self.post(
+                    {"model": "model-one"}, api_key=key
+                )
+                self.assert_error(response, 503, "missing_api_key")
+                async_client.assert_not_called()
+
+    def test_provider_status_and_json_body_are_passed_through(self):
+        body = {"error": {"message": "rate limited"}}
+        response, _, _ = self.post(
+            {"model": "model-one"}, upstream_status=429, upstream_body=body
+        )
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json(), body)
+
+    def test_transport_failure_returns_openai_error(self):
+        response, _, client = self.post(
+            {"model": "model-one"},
+            transport_error=httpx.ConnectError("connection failed"),
+        )
+        self.assert_error(response, 502, "upstream_error")
+        client.post.assert_awaited_once()
+
+    def test_invalid_upstream_json_returns_openai_error(self):
+        response, _, _ = self.post(
+            {"model": "model-one"},
+            upstream_json_error=json.JSONDecodeError("bad", "not json", 0),
+        )
+        self.assert_error(response, 502, "upstream_error")
+
+    def test_streaming_is_rejected(self):
+        response, async_client, _ = self.post(
+            {"model": "model-one", "stream": True}
+        )
+        self.assert_error(response, 400, "streaming_not_supported")
+        async_client.assert_not_called()
 
 
 class ZeroConfigTests(unittest.TestCase):

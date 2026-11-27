@@ -2,8 +2,8 @@
 
 OpenAI-compatible LLM router: free tiers first, paid keys as backup, automatic fallback on rate limits.
 
-> Status: early development. This stage loads provider configuration and lists
-> configured models; it does not route requests yet.
+> Status: early development. The router loads provider configuration, lists
+> configured models, and forwards non-streaming chat completion requests.
 
 ## Configure and run locally
 
@@ -39,8 +39,14 @@ Only the key environment variable's name is read from `config.toml`; key values
 are not read or required to list models. Missing, malformed, or invalid
 `config.toml` stops startup with an actionable error. The application does not
 silently fall back to the example configuration. `/v1/models` reports the
-configured IDs and does not check provider availability or API keys. No request
-routing is implemented yet.
+configured IDs and does not check provider availability or API keys.
+
+`POST /v1/chat/completions` accepts an OpenAI-style JSON request with a
+configured `model` ID. Sluice forwards it to that provider's
+`/chat/completions` endpoint using the key from the configured environment
+variable, then passes through the provider's HTTP status and JSON response.
+Unknown models and missing keys return OpenAI-style errors. Streaming requests
+(`"stream": true`) are not supported; upstream connection failures return 502.
 
 Open [http://localhost:8000/health](http://localhost:8000/health).
 
