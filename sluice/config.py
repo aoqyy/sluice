@@ -91,9 +91,22 @@ def _validate_config(config: object) -> None:
         _validate_base_url(base_url, index)
 
         key_env = provider["key_env"]
-        if not isinstance(key_env, str) or not _ENV_NAME.fullmatch(key_env):
+        key_names = [key_env] if isinstance(key_env, str) else key_env
+        if not isinstance(key_env, (str, list)) or not key_names:
             raise ConfigError(
-                f"Provider {index} key_env must be a valid environment variable name."
+                f"Provider {index} key_env must be a valid environment variable "
+                "name or a non-empty list of names."
+            )
+        if any(
+            not isinstance(key_name, str) or not _ENV_NAME.fullmatch(key_name)
+            for key_name in key_names
+        ):
+            raise ConfigError(
+                f"Provider {index} key_env must contain valid environment variable names."
+            )
+        if len(set(key_names)) != len(key_names):
+            raise ConfigError(
+                f"Provider {index} key_env must not contain duplicate names."
             )
 
         models = provider["models"]

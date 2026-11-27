@@ -196,6 +196,26 @@ class ConfigTests(unittest.TestCase):
                 self.write(provider(key_env=value))
                 self.assertEqual(load_config(self.path)["providers"][0]["key_env"], value[1:-1])
 
+    def test_key_env_lists_are_validated_and_preserved(self):
+        valid = '["PRIMARY_KEY", "_SECONDARY2"]'
+        self.write(provider(key_env=valid))
+        self.assertEqual(
+            load_config(self.path)["providers"][0]["key_env"],
+            ["PRIMARY_KEY", "_SECONDARY2"],
+        )
+
+        invalid_values = (
+            "[]",
+            '["PRIMARY_KEY", "PRIMARY_KEY"]',
+            '["PRIMARY_KEY", "BAD-NAME"]',
+            '["PRIMARY_KEY", ""]',
+            '["PRIMARY_KEY", 42]',
+            "[false]",
+        )
+        for value in invalid_values:
+            with self.subTest(value=value):
+                self.assert_invalid(provider(key_env=value), "key_env")
+
     def test_invalid_base_urls(self):
         cases = [
             ('"http://api.example.test/v1"', "HTTP"),

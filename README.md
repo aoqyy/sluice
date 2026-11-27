@@ -2,9 +2,10 @@
 
 OpenAI-compatible LLM router: free tiers first, paid keys as backup, automatic fallback on rate limits.
 
-> Status: early development. The router loads provider configuration, lists
-> configured models, and forwards chat completion and Responses API requests
-> with automatic fallback between providers that declare the requested model.
+> Release prep: version 0.1.0. This branch has not been pushed or released.
+> The router loads provider configuration, lists configured models, and forwards
+> chat completion and Responses API requests with automatic fallback between
+> providers that declare the requested model.
 
 ## Configure and run locally
 
@@ -25,7 +26,20 @@ entry requires:
 - `base_url`: provider API base URL; HTTPS is required except for localhost or
   loopback HTTP endpoints. URLs must not include credentials, a query, or a
   fragment.
-- `key_env`: the name of the environment variable that will hold the API key.
+- `key_env`: either one environment variable name holding an API key, or a list
+  of names to try in order. For a single key:
+
+  ```toml
+  key_env = "GROQ_API_KEY"
+  ```
+
+  To configure multiple keys for the same provider:
+
+  ```toml
+  key_env = ["GROQ_PRIMARY_API_KEY", "GROQ_BACKUP_API_KEY"]
+  ```
+
+  Sluice tries configured, non-blank keys in order when routing that provider.
 - `models`: a non-empty list of model ID strings for that provider.
 
 Set each key in the process environment before starting the app, or optionally
@@ -65,7 +79,64 @@ and a transient status, that status and body are returned; otherwise exhausted
 fallback attempts return 502. Unknown models return 404, and if no matching
 provider has a configured key, the request returns 503.
 
-Open [http://localhost:8000/health](http://localhost:8000/health).
+## Run with Docker
+
+Build the image and run it bound to localhost:
+
+```powershell
+docker build -t sluice:0.1.0 .
+docker run --name sluice --rm -p 127.0.0.1:8000:8000 `
+  -e GROQ_API_KEY `
+  -e SLUICE_MAX_CONCURRENT_REQUESTS=64 `
+  -e SLUICE_REQUESTS_PER_SECOND=0 `
+  sluice:0.1.0
+```
+
+By default, the container uses the built-in provider configuration. To use a
+custom `config.toml`, mount it read-only at `/app/config.toml` and pass the
+environment variables named by its `key_env` setting(s). With Docker Compose,
+the included file passes through `GROQ_API_KEY` and `GOOGLE_API_KEY` and sets
+the admission-control defaults:
+
+```powershell
+$env:GROQ_API_KEY = "<your-api-key>"
+docker compose up --build -d
+docker compose logs -f sluice
+docker compose down
+```
+
+Check `http://localhost:8000/health` for liveness and
+`http://localhost:8000/health/ready` for readiness (a configured provider and
+at least one non-blank provider key are required). Prometheus-format metrics
+are available at `http://localhost:8000/metrics`.
+
+`SLUICE_MAX_CONCURRENT_REQUESTS` limits active requests (default `64`).
+`SLUICE_REQUESTS_PER_SECOND` sets the admission rate (default `0`, disabled).
+Set them in the process environment or container environment to adjust
+admission control.
+
+## Optional live integration checks
+
+Install pytest in the development environment if needed, start Sluice, and set
+the live endpoint, a provider API key, and a model ID configured by that
+instance. The checks are skipped unless `SLUICE_LIVE_INTEGRATION=1`; Responses
+API is checked only when `SLUICE_LIVE_RESPONSES=1`.
+
+The running Sluice instance must also have the provider key configured through
+its own `key_env` setting; `SLUICE_LIVE_API_KEY` is used by the test client and
+does not replace the server's upstream provider key.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pytest
+$env:SLUICE_LIVE_INTEGRATION = "1"
+$env:SLUICE_LIVE_BASE_URL = "http://localhost:8000"
+$env:SLUICE_LIVE_API_KEY = "<your-api-key>"
+$env:SLUICE_LIVE_MODEL = "openai/gpt-oss-20b"
+.\.venv\Scripts\python.exe -m pytest -q tests/test_integration.py
+```
+
+The integration checks make real API requests and may incur provider usage
+charges. They do not print or log the API key.
 
 The sample model and API base URL are drawn from Groq's official
 [Responses API documentation](https://console.groq.com/docs/responses-api) and

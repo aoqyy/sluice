@@ -1,6 +1,6 @@
 [project]
 name = "sluice-llm"
-version = "0.0.1"
+version = "0.1.0"
 description = "OpenAI-compatible LLM router: free tiers first, paid keys as backup, automatic fallback on rate limits."
 readme = "README.md"
 license = "MIT"
