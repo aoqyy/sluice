@@ -1,5 +1,6 @@
 """Opt-in live integration checks for a running Sluice instance."""
 
+import json
 import os
 import unittest
 from urllib.parse import urlsplit
@@ -124,3 +125,55 @@ class LiveIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertIsInstance(response.json(), dict)
+
+    @unittest.skipUnless(
+        os.environ.get("SLUICE_LIVE_RESPONSES") == "1"
+        and os.environ.get("SLUICE_LIVE_STREAMING") == "1",
+        "set SLUICE_LIVE_RESPONSES=1 and SLUICE_LIVE_STREAMING=1 "
+        "to enable the optional streaming Responses API check",
+    )
+    def test_live_responses_streaming(self):
+        def is_completed(data_lines):
+            data = "\n".join(data_lines)
+            if data == "[DONE]":
+                return False
+            try:
+                event = json.loads(data)
+            except json.JSONDecodeError:
+                raise self.failureException("stream contained invalid JSON data") from None
+            self.assertTrue(isinstance(event, dict), "stream event must be an object")
+            return event.get("type") == "response.completed"
+
+        with httpx.Client(timeout=60.0) as client:
+            with client.stream(
+                "POST",
+                f"{_base_url()}/v1/responses",
+                headers={
+                    "Authorization": f"Bearer {_configured_value('SLUICE_LIVE_API_KEY')}"
+                },
+                json={
+                    "model": _configured_value("SLUICE_LIVE_MODEL"),
+                    "input": "Reply with the single word OK.",
+                    "stream": True,
+                },
+            ) as response:
+                self.assertEqual(response.status_code, 200)
+                content_type = response.headers.get("content-type", "").split(";", 1)[0]
+                self.assertTrue(
+                    content_type.strip().lower() == "text/event-stream",
+                    "response is not an event stream",
+                )
+                completed = False
+                data_lines = []
+                for line in response.iter_lines():
+                    if not line:
+                        if data_lines:
+                            if is_completed(data_lines):
+                                completed = True
+                            data_lines = []
+                    elif line == "data" or line.startswith("data:"):
+                        value = line[5:] if line.startswith("data:") else ""
+                        data_lines.append(value[1:] if value.startswith(" ") else value)
+                if data_lines and is_completed(data_lines):
+                    completed = True
+                self.assertTrue(completed, "stream did not contain response.completed")

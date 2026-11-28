@@ -88,6 +88,22 @@ Configure `SLUICE_MAX_CONCURRENT_REQUESTS` to bound active requests (default
 documented `SLUICE_LIVE_*` settings. They make real requests and may incur
 provider charges.
 
+For the live streaming Responses API test, start Sluice with a configured
+provider and set `SLUICE_LIVE_BASE_URL`, `SLUICE_LIVE_API_KEY`, and
+`SLUICE_LIVE_MODEL` for the running instance. Set all three opt-in flags:
+`SLUICE_LIVE_INTEGRATION=1`, `SLUICE_LIVE_RESPONSES=1`, and
+`SLUICE_LIVE_STREAMING=1`. For example, in PowerShell, after setting the URL,
+API key, and model in your environment:
+
+```powershell
+$env:SLUICE_LIVE_INTEGRATION = "1"
+$env:SLUICE_LIVE_RESPONSES = "1"
+$env:SLUICE_LIVE_STREAMING = "1"
+.\.venv\Scripts\python.exe -m unittest tests.test_integration.LiveIntegrationTests.test_live_responses_streaming
+```
+
+This sends a real request and incurs provider usage, potentially including charges.
+
 ## Structure
 
 ```text
