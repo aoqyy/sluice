@@ -1,32 +1,40 @@
 <div align="center">
 
-# sluice
+<img src="docs/banner.svg" alt="sluice: one OpenAI-compatible endpoint, many LLM providers, automatic fallback" width="800">
 
-**OpenAI-compatible routing across LLM providers, with automatic fallback.**
+**One OpenAI-compatible endpoint · many LLM providers · automatic fallback**
 
 `Python ≥3.11` &nbsp;·&nbsp; `FastAPI` &nbsp;·&nbsp; `httpx` &nbsp;·&nbsp; [`MIT`](LICENSE) &nbsp;·&nbsp; `v0.1.0`
 
-[Terminal/API](#terminalapi) &nbsp;·&nbsp; [Docker](#docker) &nbsp;·&nbsp; [Configuration](#configuration) &nbsp;·&nbsp; [Structure](#structure) &nbsp;·&nbsp; [Roadmap](#roadmap) &nbsp;·&nbsp; [Credits](#credits) &nbsp;·&nbsp; [License](#license)
+[Quick start](#quick-start) &nbsp;·&nbsp; [API](#api) &nbsp;·&nbsp; [Docker](#docker) &nbsp;·&nbsp; [Configuration](#configuration) &nbsp;·&nbsp; [Security](#security) &nbsp;·&nbsp; [Operations](#operations) &nbsp;·&nbsp; [Project status](#project-status) &nbsp;·&nbsp; [Credits](#credits) &nbsp;·&nbsp; [License](#license)
 
 [GitHub repository](https://github.com/aoqyy/sluice)
 
 </div>
 
-## Terminal/API
+Sluice is a self-hosted router for OpenAI-compatible Chat Completions and
+Responses APIs. It forwards streaming responses as received and can fall back
+to another configured provider on transient upstream failures, but only before
+the first streamed byte.
 
-Sluice exposes OpenAI-compatible **Chat Completions** and **Responses** endpoints.
-It forwards streaming responses as received and falls back between configured
-providers on transient upstream failures, before the first streamed byte.
+## Quick start
 
-<div align="center">
+Use Python 3.11 or newer. From the project directory, create a virtual
+environment, optionally copy the example configuration, install Sluice, set a
+provider key, and start the local server:
 
 ```powershell
 py -3 -m venv .venv
 Copy-Item config.example.toml config.toml
 .\.venv\Scripts\python.exe -m pip install -e .
 $env:GROQ_API_KEY = "<your-api-key>"
-.\.venv\Scripts\python.exe -m uvicorn sluice.main:app --reload
+.\.venv\Scripts\python.exe -m uvicorn sluice.main:app --host 127.0.0.1 --reload
 ```
+
+If `config.toml` is absent, Sluice loads its built-in provider defaults.
+`config.example.toml` shows how to configure Groq explicitly.
+
+Send a Chat Completions request:
 
 ```powershell
 curl.exe http://localhost:8000/v1/chat/completions `
@@ -34,25 +42,45 @@ curl.exe http://localhost:8000/v1/chat/completions `
   -d '{"model":"openai/gpt-oss-20b","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-</div>
+For applications using the OpenAI Python SDK, install that SDK separately; it
+is not a Sluice dependency:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install openai
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="local-only")
+response = client.chat.completions.create(
+    model="openai/gpt-oss-20b",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(response.choices[0].message.content)
+```
+
+The local API does not authenticate callers; the `api_key` above is supplied
+to satisfy the SDK client and is not checked by Sluice. Keep the service
+local-only; do not expose it to other machines or the internet.
+
+## API
 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `POST` | `/v1/chat/completions` | Chat Completions requests |
 | `POST` | `/v1/responses` | Responses API requests |
 | `GET` | `/v1/models` | Configured model IDs |
-| `GET` | `/health` | Liveness |
-| `GET` | `/health/ready` | Readiness (configured provider and non-blank key required) |
+| `GET` | `/health` | Liveness and version |
+| `GET` | `/health/ready` | Readiness: configured providers and at least one non-blank provider key |
 | `GET` | `/metrics` | Prometheus-format process metrics |
 
-Set `"stream": true` to pass through an upstream event stream. Once the first
-stream byte is received, Sluice does not retry another provider.
+Set `"stream": true` to pass through an upstream event stream. Sluice retries
+another candidate only before the first streamed byte is sent.
 
 ## Docker
 
-Build and run the image bound to localhost:
-
-<div align="center">
+Build and run with Docker Compose:
 
 ```powershell
 docker build -t sluice:0.1.0 .
@@ -61,39 +89,67 @@ docker compose up --build -d
 docker compose logs -f sluice
 ```
 
-</div>
+[`docker-compose.yml`](docker-compose.yml) maps the host port to
+`127.0.0.1:8000`, so the published service is reachable only through the
+host's loopback interface by default. Uvicorn listens on `0.0.0.0:8000`
+inside the container; this is the container-side listener, not a localhost-only
+container bind. The Compose health check uses `/health/ready`. The image is
+defined in [`Dockerfile`](Dockerfile).
 
-Docker Compose configuration is in [`docker-compose.yml`](docker-compose.yml);
-the image definition is in [`Dockerfile`](Dockerfile). Compose passes through
-`GROQ_API_KEY`, `GOOGLE_API_KEY`, and the admission-control settings.
+Compose passes through `GROQ_API_KEY`, `GOOGLE_API_KEY`,
+`SLUICE_MAX_CONCURRENT_REQUESTS`, and `SLUICE_REQUESTS_PER_SECOND`.
 
 ## Configuration
 
-Start from [`config.example.toml`](config.example.toml) and copy it to
-`config.toml`. If `config.toml` is absent, Sluice loads its built-in provider
-defaults. Provider API keys are read from the process environment, never from
-the configuration file.
+Copy [`config.example.toml`](config.example.toml) to `config.toml` to customize
+providers. If `config.toml` is absent, the built-in defaults are used. Provider
+API keys are read from process environment variables, never from the
+configuration file.
 
 | Field | Description |
 |---|---|
 | `name` | Provider name reported in the model list |
 | `base_url` | Provider's OpenAI-compatible API base URL |
-| `key_env` | One environment variable name, or a list of names to try in order |
-| `models` | Non-empty list of model IDs routed to this provider |
+| `key_env` | An environment variable name or a list of names to try in order |
+| `models` | Non-empty list of model IDs routed to the provider |
 
-Configure `SLUICE_MAX_CONCURRENT_REQUESTS` to bound active requests (default
-`64`) and `SLUICE_REQUESTS_PER_SECOND` for an optional process-local rate limit
-(default `0`, disabled). The live integration checks use Python's standard
-`unittest`; enable them with `SLUICE_LIVE_INTEGRATION=1` and provide the
-documented `SLUICE_LIVE_*` settings. They make real requests and may incur
-provider charges.
+HTTPS is required for provider base URLs except when using `localhost` or a
+loopback IP address, where HTTP is allowed.
+
+The built-in provider model IDs are `openai/gpt-oss-20b` for Groq and
+`gemini-3.5-flash-lite` for Google. See the providers' official documentation:
+[Groq OpenAI compatibility](https://console.groq.com/docs/openai),
+[Groq models](https://console.groq.com/docs/models),
+[Google OpenAI compatibility](https://aistudio.google.com/docs/openai), and
+[Google models](https://aistudio.google.com/docs/models).
+
+## Security
+
+The API has no caller authentication. Bind it to loopback and do not expose it
+to an untrusted network or the public internet. Docker Compose publishes the
+port on host loopback by default; changing that mapping can expose the
+unauthenticated API.
+
+Sluice can try configured provider keys in order. Any key rotation or use of
+multiple keys must comply with the provider's terms and must not be used to
+evade rate limits or other provider restrictions.
+
+## Operations
+
+Set `SLUICE_MAX_CONCURRENT_REQUESTS` to bound active requests (default `64`)
+and `SLUICE_REQUESTS_PER_SECOND` for an optional process-local rate limit
+(default `0`, disabled).
+
+The standard-library integration checks can be enabled with
+`SLUICE_LIVE_INTEGRATION=1` and the documented `SLUICE_LIVE_*` settings. They
+make real provider requests and may incur charges.
 
 For the live streaming Responses API test, start Sluice with a configured
 provider and set `SLUICE_LIVE_BASE_URL`, `SLUICE_LIVE_API_KEY`, and
 `SLUICE_LIVE_MODEL` for the running instance. Set all three opt-in flags:
 `SLUICE_LIVE_INTEGRATION=1`, `SLUICE_LIVE_RESPONSES=1`, and
-`SLUICE_LIVE_STREAMING=1`. For example, in PowerShell, after setting the URL,
-API key, and model in your environment:
+`SLUICE_LIVE_STREAMING=1`. For example, after setting the URL, API key, and
+model in your PowerShell environment:
 
 ```powershell
 $env:SLUICE_LIVE_INTEGRATION = "1"
@@ -102,30 +158,15 @@ $env:SLUICE_LIVE_STREAMING = "1"
 .\.venv\Scripts\python.exe -m unittest tests.test_integration.LiveIntegrationTests.test_live_responses_streaming
 ```
 
-This sends a real request and incurs provider usage, potentially including charges.
+This sends a real request and incurs provider usage, potentially including
+charges.
 
-## Structure
-
-```text
-sluice/
-├── config.py          # configuration loading and validation
-├── defaults.py        # built-in provider metadata
-├── main.py            # FastAPI app and API routes
-├── observability.py   # health-related metrics, request IDs, admission control
-└── routing.py         # provider selection, fallback, and streaming
-tests/
-├── test_config.py
-├── test_integration.py
-├── test_observability.py
-└── test_routing.py
-```
-
-## Roadmap
+## Project status
 
 | Release status | Details |
 |---|---|
-| `0.1.0` | Tag pushed |
-| GitHub Release | Pending release credential availability |
+| `v0.1.0` tag | Pushed |
+| GitHub Release | Pending credential availability |
 
 ## Credits
 

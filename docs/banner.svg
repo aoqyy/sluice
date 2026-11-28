@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="240" viewBox="0 0 800 240" role="img" aria-label="sluice: one OpenAI-compatible endpoint, many LLM providers, automatic fallback">
+  <style>
+    text { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+    .dim { fill: #6b7280; }
+    .fg { fill: #e5e7eb; }
+    .title { fill: #ffffff; font-size: 44px; font-weight: 700; }
+    .cyan { fill: #22d3ee; }
+    .red { fill: #f87171; }
+    .green { fill: #4ade80; }
+    .cursor { animation: blink 1s steps(1) infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+  </style>
+  <rect width="800" height="240" rx="10" fill="#0a0a0a"/>
+  <rect x="0.5" y="0.5" width="799" height="239" rx="10" fill="none" stroke="#262626"/>
+  <text x="32" y="44"><tspan class="dim">C:\aoki\sluice&gt;</tspan><tspan class="fg" dx="8">curl localhost:8000/v1/chat/completions</tspan></text>
+  <text x="32" y="112" class="title">sluice</text>
+  <rect class="cursor" x="198" y="80" width="22" height="38" fill="#22d3ee"/>
+  <text x="32" y="140" class="dim">one OpenAI-compatible endpoint · many LLM providers · automatic fallback</text>
+  <text y="186"><tspan x="32" class="cyan">→</tspan><tspan x="54" class="fg">groq</tspan><tspan x="120" class="fg">primary key</tspan><tspan x="230" class="red">429 rate limited</tspan><tspan x="400" class="dim">↷ next</tspan></text>
+  <text y="210"><tspan x="32" class="cyan">→</tspan><tspan x="54" class="fg">groq</tspan><tspan x="120" class="fg">backup key</tspan><tspan x="230" class="green">200 ok</tspan><tspan x="400" class="dim">✓ streamed back</tspan></text>
+</svg>
