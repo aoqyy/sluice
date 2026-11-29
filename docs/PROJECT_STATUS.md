@@ -107,26 +107,23 @@ live checks reported by the user. No real API keys are recorded here.
 
 | Check | Evidence and result |
 |---|---|
-| Lockfile | **Command-verified:** generated with uv `0.13.9`; `uv lock --check` passed. |
-| Automated tests | **Command-verified:** 71 run, 65 passed, 6 skipped. The skips were opt-in live tests and a platform-specific symlink test. Run after lockfile generation and before these documentation edits. |
+| Lockfile | **Latest verification:** `uv lock --check` passed. |
+| Automated tests | **Latest verification:** 71 run, 65 passed, 6 skipped. |
 | Live API | **User-reported:** health, models, non-streaming Chat Completions, and non-streaming Responses passed. Chat SSE and Responses SSE both completed with HTTP `200`. |
-| Docker image | **Previously command-verified:** Docker `29.9.3`; `docker info` and an image build using the previous Dockerfile succeeded. Direct image smoke endpoints all passed using a placeholder key; this did not validate provider authentication. |
-| Compose | **Command-verified:** Compose `5.7.1`; Compose configuration validation passed. Runtime smoke returned `/health` `200`, `/health/ready` `503` as expected with no keys, `/v1/models` `200`, and `/metrics` `200`. The temporary container was stopped. |
-| Clean-clone install | **Not run:** intentionally omitted; no claim is made that a clean-clone install was verified. |
+| Docker image | **Latest verification:** Docker build `sluice:release-prep-check` passed. Direct no-key smoke returned `/health` `200`, `/health/ready` expected `503`, `/v1/models` `200`, and `/metrics` `200`. No provider-key Docker requests were run. |
+| Compose | **Prior validation:** Compose `5.7.1` configuration validation passed; a separate Compose runtime smoke returned `/health` `200`, `/health/ready` expected `503` with no keys, `/v1/models` `200`, and `/metrics` `200`. The temporary container was stopped. This is separate from the latest direct image smoke above. |
+| Clean-clone install | **Not run:** no clean-clone installation was performed. |
 
 ## Repository and release state
 
-Before this documentation work, local `main` and `origin/main` were
-synchronized at `b22dee2`. The existing `v0.1.0` tag points to `a2d05d2`,
-which is older than that HEAD. The lockfile and these status documents are
-pending a later commit; retagging `v0.1.0` to that commit and pushing are
-planned, not completed. Formal publication of a GitHub Release is still
-pending and planned.
+The branch and tag have been pushed. Tag `v0.1.0` points to commit
+`035a33a232848c25b488aa91ac813f1099bdebca`. A formal GitHub Release has not
+been published; manual publication of the GitHub Release is the only release
+action still pending.
 
 ## Remaining work and limitations
 
-- Publish/align the release after the pending lockfile and documentation
-  commit.
+- Manually publish the GitHub Release.
 - Keep provider model metadata, API compatibility, and provider terms current.
 - Add authentication or another protective layer only if deployment expands
   beyond the user's one PC; the API currently has no incoming authentication.
