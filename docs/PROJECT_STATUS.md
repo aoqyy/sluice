@@ -1,8 +1,8 @@
 # Sluice Project Status
 
-**Project:** `aoqyy/sluice`  
-**Version:** `0.1.0`  
-**License:** MIT  
+**Project:** `aoqyy/sluice`
+**Version:** `0.1.0`
+**License:** MIT
 **Status date:** 2026-11-29
 
 ## Summary
