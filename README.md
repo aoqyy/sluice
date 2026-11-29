@@ -19,17 +19,20 @@ the first streamed byte.
 
 ## Quick start
 
-Use Python 3.11 or newer. From the project directory, create a virtual
-environment, optionally copy the example configuration, install Sluice, set a
-provider key, and start the local server:
+Use Python 3.11 or newer and install [uv](https://docs.astral.sh/uv/). From
+the project directory, optionally copy the example configuration, synchronize
+the virtual environment from `uv.lock`, set a provider key, and start the
+local server:
 
 ```powershell
-py -3 -m venv .venv
+uv sync --locked
 Copy-Item config.example.toml config.toml
-.\.venv\Scripts\python.exe -m pip install -e .
 $env:GROQ_API_KEY = "<your-api-key>"
-.\.venv\Scripts\python.exe -m uvicorn sluice.main:app --host 127.0.0.1 --reload
+uv run uvicorn sluice.main:app --host 127.0.0.1 --reload
 ```
+
+`uv sync --locked` creates or synchronizes `.venv` and installs the exact
+versions recorded in `uv.lock`.
 
 If `config.toml` is absent, Sluice loads its built-in provider defaults.
 `config.example.toml` shows how to configure Groq explicitly.
@@ -80,7 +83,8 @@ another candidate only before the first streamed byte is sent.
 
 ## Docker
 
-Build and run with Docker Compose:
+The Docker build installs runtime dependencies from `uv.lock` using uv
+`0.13.9`. Build and run with Docker Compose:
 
 ```powershell
 docker build -t sluice:0.1.0 .
@@ -98,6 +102,21 @@ defined in [`Dockerfile`](Dockerfile).
 
 Compose passes through `GROQ_API_KEY`, `GOOGLE_API_KEY`,
 `SLUICE_MAX_CONCURRENT_REQUESTS`, and `SLUICE_REQUESTS_PER_SECOND`.
+
+The image does not include the local `config.toml`. To use custom providers,
+copy `config.example.toml` to `config.toml`, edit it, and add this read-only
+volume to the `sluice` service in `docker-compose.yml`:
+
+```yaml
+services:
+  sluice:
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+```
+
+Ensure the file is readable by the container's `sluice` user. Without this
+mount, Compose uses the built-in provider defaults even if a local
+`config.toml` exists.
 
 ## Configuration
 
@@ -166,7 +185,7 @@ charges.
 | Release status | Details |
 |---|---|
 | `v0.1.0` tag | Pushed |
-| GitHub Release | Pending credential availability |
+| GitHub Release | Pending publication |
 
 ## Credits
 
